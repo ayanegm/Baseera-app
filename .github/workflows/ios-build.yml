@@ -1,0 +1,32 @@
+name: Build Baseera iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Install dependencies and pods
+        run: |
+          flutter pub get
+          cd ios && pod install --repo-update && cd ..
+
+      - name: Build iOS (unsigned check)
+        run: flutter build ipa --release --no-codesign
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-build-output
+          path: build/ios/archive/Runner.xcarchive
