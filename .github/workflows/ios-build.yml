@@ -1,32 +1,128 @@
-name: Build Baseera iOS
+name: Build Baseera iOS IPA
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-ios:
+    name: Build iOS IPA
     runs-on: macos-latest
+    timeout-minutes: 60
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: "stable"
+          channel: 'stable'
           cache: true
 
-      - name: Install dependencies and pods
+      - name: Configure iOS Deployment Target
         run: |
-          flutter pub get
-          cd ios && pod install --repo-update && cd ..
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-      - name: Build iOS (unsigned check)
-        run: flutter build ipa --release --no-codesign
+          podfile = Path("ios/Podfile")
+          lines = podfile.read_text().splitlines()
 
-      - name: Upload build output
+          found = False
+          for i, line in enumerate(lines):
+              stripped = line.strip()
+              if stripped.startswith("platform :ios,") or stripped.startswith("# platform :ios,"):
+                  lines[i] = "platform :ios, '14.0'"
+                  found = True
+                  break
+
+          if not found:
+              lines.insert(0, "platform :ios, '14.0'")
+
+          podfile.write_text("\n".join(lines) + "\n")
+
+          project = Path("ios/Runner.xcodeproj/project.pbxproj")
+          if project.exists():
+              content = project.read_text()
+              content = re.sub(
+                  r"IPHONEOS_DEPLOYMENT_TARGET = [^;]+;",
+                  "IPHONEOS_DEPLOYMENT_TARGET = 14.0;",
+                  content
+              )
+              project.write_text(content)
+
+          print("iOS deployment target configured.")
+          PY
+
+      - name: Configure iOS Permissions
+        run: |
+          INFO_PLIST="ios/Runner/Info.plist"
+
+          if [ ! -f "$INFO_PLIST" ]; then
+            echo "ERROR: Info.plist not found"
+            exit 1
+          fi
+
+          add_permission() {
+            KEY="$1"
+            VALUE="$2"
+
+            if ! /usr/libexec/PlistBuddy -c "Print :$KEY" "$INFO_PLIST" >/dev/null 2>&1; then
+              /usr/libexec/PlistBuddy -c "Add :$KEY string '$VALUE'" "$INFO_PLIST"
+            fi
+          }
+
+          add_permission "NSCameraUsageDescription" \
+            "Basera uses the camera to describe surrounding scenes."
+
+          add_permission "NSMicrophoneUsageDescription" \
+            "Basera uses the microphone for voice interaction."
+
+          add_permission "NSSpeechRecognitionUsageDescription" \
+            "Basera uses speech recognition for voice commands."
+
+          echo "iOS permissions configured."
+
+      - name: Install Flutter Dependencies
+        run: flutter pub get
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build iOS Release
+        run: flutter build ios --release --no-codesign
+
+      - name: Verify iOS Build
+        run: |
+          if [ ! -d "build/ios/iphoneos/Runner.app" ]; then
+            echo "ERROR: Runner.app was not generated."
+            exit 1
+          fi
+          echo "iOS application successfully built."
+
+      - name: Package IPA
+        run: |
+          rm -rf Payload Basera.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          /usr/bin/zip -qry Basera.ipa Payload
+
+          if [ ! -s Basera.ipa ]; then
+            echo "ERROR: IPA package is empty."
+            exit 1
+          fi
+
+          echo "Basera.ipa created successfully."
+          ls -lh Basera.ipa
+
+      - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: ios-build-output
-          path: build/ios/archive/Runner.xcarchive
+          name: Basera-iOS-iPhone-IPA
+          path: Basera.ipa
+          if-no-files-found: error
+          retention-days: 14
